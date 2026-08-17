@@ -1,0 +1,53 @@
+# ---------------------------------------------------------------------------
+# TOYBOX Slicer
+#
+# The first three blocks are the ones that matter. Everything else is noise.
+# ---------------------------------------------------------------------------
+
+# YOUR BOOKS. Never publish these — they are somebody's copyright, not yours.
+# The folder is the app's own test library; the repo does not need it.
+Example series/
+*.cbz
+*.cbr
+*.epub
+*.tbk
+*.tbi
+
+# YOUR SETTINGS. These hold the absolute paths of folders on your machine.
+toybox_slicer.settings.json
+strip_slicer.settings.json
+*.settings.json
+
+# WORKING NOTES, kept locally rather than published.
+HANDOFF.md
+
+# Superseded and pending-deletion scratch.
+_old/
+_to_delete/
+
+# Output folders — anything the app writes belongs on the card, not in git.
+converted/
+wallpapers/
+out/
+out_*/
+convout*/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Partial writes: the app writes <name>.part and renames on completion, so a
+# .part file is by definition an interrupted run.
+*.part
