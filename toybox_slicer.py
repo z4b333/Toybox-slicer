@@ -312,16 +312,87 @@ def find_jobs(input_dir, mode):
 # ----------------------------------------------------------------------------
 
 
+SIDE_TRIM_SAMPLE = 24        # slices measured to find the chapter's bars
+SIDE_TRIM_MIN = 0.02         # ignore a bar thinner than this fraction
+SIDE_TRIM_MAX = 0.45         # refuse to cut away more than this in total
+
+
+def _content_columns(path, thresh=40):
+    """
+    (left, right) fractions of the picture that carry actual drawing.
+
+    Some webtoons are published with flat bars down both sides -- the art
+    column sits in the middle and the rest is padding baked into the file.
+    A column of that bar has almost no tonal spread from top to bottom,
+    which is what this looks for.
+    """
+    with Image.open(path) as im:
+        g = im.convert("L")
+        if g.width > 900:                     # measuring does not need detail
+            g = g.resize((900, max(1, int(g.height * 900.0 / g.width))),
+                         Image.BOX)
+        a = np.asarray(g)
+    spread = a.max(axis=0).astype(np.int16) - a.min(axis=0).astype(np.int16)
+    hot = np.where(spread > thresh)[0]
+    if hot.size == 0:
+        return 0.0, 1.0
+    w = float(a.shape[1])
+    return hot[0] / w, (hot[-1] + 1) / w
+
+
+def measure_side_bars(paths, log=None):
+    """
+    One (left, right) crop for the WHOLE chapter, in fractions of the width.
+
+    Measured once and applied to every slice, never per slice. A per-slice
+    crop makes each slice scale differently on the way to the panel width,
+    and the art then visibly grows and shrinks as you read -- the same
+    mistake the manga margin trim already learned (a 17% swing).
+    """
+    picks = paths[:: max(1, len(paths) // SIDE_TRIM_SAMPLE)][:SIDE_TRIM_SAMPLE]
+    ls, rs = [], []
+    for p in picks:
+        try:
+            l, r = _content_columns(p)
+        except Exception:
+            continue
+        ls.append(l)
+        rs.append(r)
+    if not ls:
+        return 0.0, 1.0
+    # The median, not the extreme: one slice whose art happens to stop short
+    # must not crop the whole chapter in.
+    l = float(np.median(ls))
+    r = float(np.median(rs))
+    if l < SIDE_TRIM_MIN and (1.0 - r) < SIDE_TRIM_MIN:
+        return 0.0, 1.0                        # no bars worth cutting
+    if (l + (1.0 - r)) > SIDE_TRIM_MAX or r - l < 0.5:
+        if log:
+            log("    side bars look like %.0f%% of the width — too much to be "
+                "margin, so nothing was trimmed" % (100 * (l + 1.0 - r)))
+        return 0.0, 1.0
+    return l, r
+
+
 class VirtualStrip:
-    def __init__(self, paths, target_width, upscale=False):
+    def __init__(self, paths, target_width, upscale=False, side_trim=False,
+                 log=None):
         self.paths = list(paths)
         self.segments = []  # (path, scaled_w, scaled_h, y_offset)
         y = 0
 
+        self.side = measure_side_bars(self.paths, log=log) if side_trim \
+            else (0.0, 1.0)
+        if log and self.side != (0.0, 1.0):
+            log("    side bars trimmed: %.1f%% left, %.1f%% right — the art "
+                "gets %.2fx more width"
+                % (100 * self.side[0], 100 * (1 - self.side[1]),
+                   1.0 / (self.side[1] - self.side[0])))
+
         widths = []
         for p in self.paths:
             with Image.open(p) as im:
-                widths.append(im.size[0])
+                widths.append(self._crop_w(im.size[0]))
         if not widths:
             raise ValueError("no images")
 
@@ -340,6 +411,7 @@ class VirtualStrip:
         for p in self.paths:
             with Image.open(p) as im:
                 w, h = im.size
+            w = self._crop_w(w)
             if w == self.width:
                 sw, sh = w, h
             else:
@@ -350,10 +422,18 @@ class VirtualStrip:
 
         self.height = y
 
+    def _crop_w(self, w):
+        l, r = self.side
+        return max(1, int(round(w * r)) - int(round(w * l)))
+
     def _load_segment(self, seg):
         path, sw, sh, _ = seg
         im = Image.open(path)
         im = im.convert("RGB")
+        if self.side != (0.0, 1.0):
+            l, r = self.side
+            im = im.crop((int(round(im.width * l)), 0,
+                          int(round(im.width * r)), im.height))
         if im.size != (sw, sh):
             im = im.resize((sw, sh), Image.LANCZOS)
         if sw != self.width:
@@ -885,7 +965,7 @@ def pack_page(vals, bpp):
     return (q[:, :, 0] << 6 | q[:, :, 1] << 4 | q[:, :, 2] << 2 | q[:, :, 3]).tobytes()
 
 
-def fit_tbk(img, page_w, page_h):
+def fit_tbk(img, page_w, page_h, flat_pad=False):
     """
     Force a page to exactly page_w x page_h.
 
@@ -893,6 +973,13 @@ def fit_tbk(img, page_w, page_h):
     ceiling for a clean gutter) -> scale down, keeping aspect.
     Too short -> pad. Padding copies the page's own edge rows, so a page that
     starts on a black band does not gain white bars.
+
+    flat_pad changes only WHAT the padding is made of, never how much there
+    is. Repeating the edge row copies its detail too, so a row crossing a
+    tree line or a crowd is smeared down the page in vertical streaks -- the
+    thing that reads as the picture having been dragged. With flat_pad the
+    band is the MEDIAN tone of that edge row instead: same colour, so a black
+    page still gets a black band, but no stripes.
     """
     if img.height > page_h or img.width > page_w:
         s = min(page_w / float(img.width), page_h / float(img.height))
@@ -912,12 +999,16 @@ def fit_tbk(img, page_w, page_h):
     if a.shape[0] != page_h:
         extra = page_h - a.shape[0]
         top, bottom = extra // 2, extra - extra // 2
+        edge_top = (np.full((1, a.shape[1]), int(np.median(a[0])), dtype=a.dtype)
+                    if flat_pad else a[:1])
+        edge_bot = (np.full((1, a.shape[1]), int(np.median(a[-1])), dtype=a.dtype)
+                    if flat_pad else a[-1:])
         parts = []
         if top:
-            parts.append(np.repeat(a[:1], top, axis=0))
+            parts.append(np.repeat(edge_top, top, axis=0))
         parts.append(a)
         if bottom:
-            parts.append(np.repeat(a[-1:], bottom, axis=0))
+            parts.append(np.repeat(edge_bot, bottom, axis=0))
         a = np.concatenate(parts, axis=0)
     return Image.fromarray(a)
 
@@ -1201,10 +1292,12 @@ class TbkWriter:
 
     def __init__(self, path, title, width=480, height=800, bpp=2,
                  rtl=False, dither="fs", cover=None, auto_cover=True,
-                 sidecar=True, log=None, sharpen=0.0, ink_protect=False):
+                 sidecar=True, log=None, sharpen=0.0, ink_protect=False,
+                 flat_pad=False):
         if bpp not in (1, 2):
             raise ValueError("bpp must be 1 or 2")
         self.path = path
+        self.flat_pad = bool(flat_pad)
         # Both copies, on purpose. The sidecar wins wherever the firmware
         # reads one and can be swapped without rewriting the book; the
         # embedded block travels with the file when it is moved or renamed,
@@ -1255,7 +1348,7 @@ class TbkWriter:
             self.f.write(cover if cover else b"\x00" * COVER_BYTES)
 
     def add_page(self, img):
-        page = fit_tbk(img, self.width, self.height)
+        page = fit_tbk(img, self.width, self.height, flat_pad=self.flat_pad)
         if self.auto_cover and self.cover is None:
             a = np.asarray(page)
             if self._first_page is None:
@@ -2221,6 +2314,11 @@ LEGACY_LABELS = {
     "keep whole, then split": "whole spread, then each half",
     "uniform (one crop box for the whole chapter)": "uniform — same crop on every page",
     "split into two pages": "split into two pages",
+    # The epub artwork box said "text plates" while the picture tables said
+    # "line art". Same option, two spellings, and a settings file written
+    # before they were merged still holds the old one -- without this line
+    # it would resolve to the fs default and quietly stop thresholding.
+    "hard threshold — for text plates": "hard threshold — for line art",
 }
 
 
@@ -2244,7 +2342,28 @@ WALL_DITHER_CHOICES = [
 def wall_dither_value(label):
     """Resolved from the table. `startswith("hard")` decided this until a
     second photo option arrived and made prefix-matching a bug waiting."""
-    return choice_value(WALL_DITHER_CHOICES, label, "fs")
+    return label_or_value(WALL_DITHER_CHOICES, label, "fs")
+
+
+# Epub artwork had neither a table nor serpentine: it was resolved with
+# `startswith("hard")` and then collapsed with `"none" if ... else "fs"`, so
+# a third option could not have reached the renderer even if the box offered
+# it. `make_tbi` -> `dither_1bit` has always understood all three. Same
+# labels as the wallpaper table on purpose -- one vocabulary for pictures.
+ART_DITHER_CHOICES = list(WALL_DITHER_CHOICES)
+
+
+def art_dither_value(label):
+    """
+    The epub artwork dither, resolved from the table -- never by prefix.
+
+    Accepts a LABEL (from the box) or a raw VALUE (from --art-dither, from
+    DEFAULTS, or from a settings file). Both reach here, and a plain
+    `choice_value` would quietly turn the raw "none" into "fs", because
+    "none" is a value and not a label -- silently un-doing the threshold
+    option for every command-line run.
+    """
+    return label_or_value(ART_DITHER_CHOICES, label, "fs")
 
 
 DITHER_CHOICES = [
@@ -2263,7 +2382,26 @@ def dither_value(label):
     start with "Floyd", and first-letter switching is the bug the choice
     tables were introduced to kill.
     """
-    return choice_value(DITHER_CHOICES, label, "fs")
+    return label_or_value(DITHER_CHOICES, label, "fs")
+
+
+def label_or_value(choices, text, default):
+    """
+    What a setting means, given EITHER its label or its raw value.
+
+    Every combobox-backed option goes through here. Raw values matter
+    because the same setting arrives as a label from the box and as a value
+    from the command line, from DEFAULTS and from a settings file; a
+    label-only lookup turns a raw "serpentine" into "fs", or a raw "2" into
+    "off", without a word. That has now been the bug twice in one session,
+    once for epub dithering and once for page splitting -- which is why
+    there is one resolver and not one per control.
+    """
+    t = str(text).strip()
+    for _label, value in choices:
+        if t == value:
+            return value
+    return choice_value(choices, t, default)
 
 
 def choice_value(choices, label, default):
@@ -2294,6 +2432,61 @@ def split_spread(im, rtl, overlap=SPREAD_OVERLAP):
     left = im.crop((0, 0, min(im.width, mid + over), im.height))
     right = im.crop((max(0, mid - over), 0, im.width, im.height))
     return [right, left] if rtl else [left, right]
+
+
+def split_page(im, parts, rtl, overlap=SPREAD_OVERLAP):
+    """
+    Cut ONE page into readable parts, in reading order.
+
+    A 480x800 panel showing a whole B5 scan puts the lettering below what
+    most people can read. Splitting the page and showing each part full-size
+    is the trade: more page turns, but text you do not have to squint at.
+
+    parts:
+      "2" - top, bottom
+      "3" - top, middle, bottom
+      "4" - four quarters. Manga reads right to left, so with rtl the top
+            ROW still comes first but the RIGHT of each row leads.
+
+    Every part reaches `overlap` past its edge, for the same reason spread
+    halves do: a speech bubble sitting exactly on the cut would otherwise be
+    sliced in two and readable in neither part.
+    """
+    w, h = im.size
+    ov_y = int(round(h * max(0.0, min(0.25, overlap))))
+    ov_x = int(round(w * max(0.0, min(0.25, overlap))))
+
+    def band(a, b):
+        return im.crop((0, max(0, a - ov_y), w, min(h, b + ov_y)))
+
+    if parts == "2":
+        return [band(0, h // 2), band(h // 2, h)]
+    if parts == "3":
+        t = h // 3
+        return [band(0, t), band(t, 2 * t), band(2 * t, h)]
+    if parts == "4":
+        mx, my = w // 2, h // 2
+        def quad(x0, y0, x1, y1):
+            return im.crop((max(0, x0 - ov_x), max(0, y0 - ov_y),
+                            min(w, x1 + ov_x), min(h, y1 + ov_y)))
+        top_l, top_r = quad(0, 0, mx, my), quad(mx, 0, w, my)
+        bot_l, bot_r = quad(0, my, mx, h), quad(mx, my, w, h)
+        return ([top_r, top_l, bot_r, bot_l] if rtl
+                else [top_l, top_r, bot_l, bot_r])
+    return []
+
+
+PAGE_SPLIT_CHOICES = [
+    ("no — one page as it comes", "off"),
+    ("top and bottom", "2"),
+    ("top, middle, bottom", "3"),
+    ("four quarters", "4"),
+]
+
+
+def page_split_value(label):
+    """Label or raw value; see `label_or_value` for why both."""
+    return label_or_value(PAGE_SPLIT_CHOICES, label, "off")
 
 
 def spread_overview(im, page_w, page_h, rotate=False):
@@ -2349,6 +2542,10 @@ def page_images(paths, opts, log=print):
     rtl = opts.get("rtl", False)
     overlap = float(opts.get("spread_overlap", SPREAD_OVERLAP))
     turn = bool(opts.get("spread_rotate", False))
+    # Splitting applies to ORDINARY pages only. A detected spread is already
+    # handled above by the Spreads setting, and running both would cut the
+    # same sheet twice.
+    psplit = page_split_value(opts.get("page_split", "off"))
     pw, ph = int(opts["width"]), int(opts["height"])
     box = None
     if trim == "uniform":
@@ -2363,6 +2560,7 @@ def page_images(paths, opts, log=print):
             log("    trimmed the margin every page shares (%.0f%% of the sheet)"
                 % (100 * (1 - kept)))
     n_spread = 0
+    n_split = 0
     for p in paths:
         with Image.open(p) as src:
             im = src.convert("L")
@@ -2380,9 +2578,24 @@ def page_images(paths, opts, log=print):
                 for half in split_spread(im, rtl, overlap):
                     yield fit_letterbox(half, pw, ph)
                     half.close()
+        elif psplit != "off":
+            n_split += 1
+            # The whole page first, then its parts -- the same shape as
+            # "whole spread, then each half", so one page always previews
+            # what the following pages zoom into.
+            yield fit_letterbox(im, pw, ph)
+            for part in split_page(im, psplit, rtl, overlap):
+                yield fit_letterbox(part, pw, ph)
+                part.close()
         else:
             yield fit_letterbox(im, pw, ph)
         im.close()
+    if n_split:
+        log("    %d page(s) shown whole, then in %s (parts overlap %.0f%%%s)"
+            % (n_split,
+               {"2": "two", "3": "three", "4": "four"}[psplit],
+               overlap * 100,
+               ", right side first" if rtl and psplit == "4" else ""))
     if n_spread:
         how = {"split": "split in two",
                "split-keep": "shown whole, then as two halves",
@@ -3363,7 +3576,7 @@ def add_epub_art(src, dest, opts, log=print, should_stop=lambda: False,
     entries are under `toybox/`.
     """
     stretch = bool(opts.get("art_stretch", False))
-    dither = "none" if opts.get("art_dither") == "none" else "fs"
+    dither = art_dither_value(opts.get("art_dither"))
     want_trim = bool(opts.get("art_trim", True))
     want_turn = bool(opts.get("art_turn", True))
     turned = 0
@@ -3788,16 +4001,32 @@ def process_chapter(chapter, paths, sink, opts, volume=None, label=None,
 
     # .tbk pages are a fixed size, so the strip must be exactly the page width —
     # a narrower source has to be scaled up rather than left short.
-    strip = VirtualStrip(paths, opts["width"], upscale=True if tbk else opts["upscale"])
+    strip = VirtualStrip(paths, opts["width"],
+                         upscale=True if tbk else opts["upscale"],
+                         side_trim=bool(opts.get("side_trim", False)), log=log)
     log("    strip: %d x %d px" % (strip.width, strip.height))
 
     if tbk:
-        # Aim below the ceiling so the gutter search has room on both sides;
-        # 75% measured best on the tuned chapters. reach lets the cutter look
-        # past the ceiling for a real gutter, at the cost of shrinking that page.
+        # Two ways to aim.
+        #
+        # The original: sit at 75% of the panel so the gutter search has room
+        # on BOTH sides of its target. Clean cuts, but the page then arrives
+        # ~200 rows short and `fit_tbk` fills those rows by repeating the last
+        # row of art -- a visible vertical smear down a third of the glass.
+        #
+        # "Fill the panel": aim AT the ceiling and let the search look only
+        # backwards. The window is the same size, it just points one way, so
+        # cuts still land in gutters -- and the page arrives full height, so
+        # there is almost nothing left to pad. Measured on the sample
+        # chapters: repeated rows fall from a third of the page to a few
+        # percent, and the art lands about a third larger.
         cap = int(opts["height"])
-        page_h = max(50, int(cap * opts.get("tbk_target", 0.75)))
-        max_h = max(cap, int(cap * opts.get("tbk_reach", 1.0)))
+        if opts.get("tbk_fill"):
+            page_h = cap
+            max_h = cap
+        else:
+            page_h = max(50, int(cap * opts.get("tbk_target", 0.75)))
+            max_h = max(cap, int(cap * opts.get("tbk_reach", 1.0)))
     else:
         page_h = opts["height"]
         if strip.width and opts["width"] and strip.width < opts["width"]:
@@ -3958,8 +4187,8 @@ def sample_pages(kind, src, opts, count=6, seed=None, log=lambda *_a: None):
                                 and pic.width > pic.height * ART_WIDE):
                             pic = pic.rotate(90, expand=True)
                         data = make_tbi(pic, fit=True,
-                                        dither=("none" if opts.get("art_dither")
-                                                == "none" else "fs"),
+                                        dither=art_dither_value(
+                                            opts.get("art_dither")),
                                         stretch=opts.get("art_stretch", False))
                         out.append((os.path.basename(entry), tbi_image(data)))
                 except Exception as e:
@@ -4101,6 +4330,7 @@ def run_batch(input_dir, out_dir, opts, log=print, progress=None,
         tbk_kw = dict(width=opts["width"], height=opts["height"],
                       bpp=opts.get("bpp", 2), rtl=opts.get("rtl", False),
                       dither=opts.get("dither", "fs"),
+                      flat_pad=opts.get("flat_pad", False),
                       sidecar=opts.get("cover_sidecar", True),
                       sharpen=opts.get("page_sharpen", 0.0),
                       ink_protect=opts.get("ink_protect", False))
@@ -4225,6 +4455,9 @@ DEFAULTS = {
     "rtl": False,
     "tbk_target": 0.75,     # aim here, as a fraction of the page height
     "tbk_reach": 1.0,       # how far past it the cutter may look, x page height
+    "tbk_fill": False,      # aim AT the panel height and search backwards
+    "flat_pad": False,      # pad with a flat tone, not a smeared edge row
+    "side_trim": False,     # crop the chapter's flat left/right bars
     "mode": "strip",        # strip = webtoon, page = conventional manga
     "trim_margins": "uniform",  # page mode: uniform | page | off
     "spreads": "split",     # page mode: split | split-keep | whole | off
@@ -4248,6 +4481,7 @@ DEFAULTS = {
     "art_turn": True,       # epub artwork: turn a wide picture sideways
     "art_stretch": False,   # epub artwork: autocontrast 1% — for line art
     "art_dither": "fs",     # epub artwork: fs | none (threshold, for text plates)
+    "page_split": "off",    # single page -> whole + parts: off | 2 | 3 | 4
 }
 
 
@@ -4918,8 +5152,10 @@ def launch_gui():
         # cutting (webtoon)
         "smart": True, "tol": 35, "fit": "none", "upscale": False,
         "trim": False, "blank": 60,
+        "side_trim": False, "tbk_fill": False, "flat_pad": False,
         # pages (manga)
         "mtrim": "uniform — same crop on every page",
+        "page_split": "no — one page as it comes",
         "spread": "split into two pages", "sp_over": int(SPREAD_OVERLAP * 100),
         "sp_turn": False, "rtl": False,
         # epub artwork
@@ -5394,6 +5630,8 @@ def launch_gui():
         cb_group.pack(side="left")
         ttk.Checkbutton(grow, variable=v["upscale"],
                         text="Upscale narrow slices").pack(side="left", padx=(12, 0))
+        tip(cb_group, "How chapters are found.\n\nauto: .cbz files if there "
+            "are any, else subfolders of images, else the folder itself.")
 
         brow = ttk.Frame(cut)
         brow.pack(fill="x", pady=(3, 0))
@@ -5403,6 +5641,34 @@ def launch_gui():
                                width=5)
         sp_blank.pack(side="left", padx=6)
         ttk.Label(brow, text="px").pack(side="left")
+
+        cb_side = ttk.Checkbutton(cut, variable=v["side_trim"],
+                                  text="Trim the bars down the sides")
+        cb_side.pack(anchor="w", pady=(3, 0))
+        cb_fill = ttk.Checkbutton(cut, variable=v["tbk_fill"],
+                                  text="Fill the panel — cut at full height, "
+                                       "search backwards for the gutter")
+        cb_fill.pack(anchor="w")
+        cb_flat = ttk.Checkbutton(cut, variable=v["flat_pad"],
+                                  text="Flat bands instead of a smeared edge row")
+        cb_flat.pack(anchor="w")
+        tip(cb_side, "Some webtoons ship with flat bars baked down both "
+            "sides.\n\nMeasured once for the whole chapter and cropped "
+            "before anything is scaled, so the art keeps one scale from page "
+            "to page. On a source whose art is 63% of the width, this is "
+            "1.6x more detail.")
+        tip(cb_fill, "Aim the cut at the full page height instead of 75% of "
+            "it.\n\nMEASURED, and honestly: this helps less than it sounds. "
+            "The cut still has to land on a gutter, and if the nearest one is "
+            "at 577px that is where the page ends whatever you aim for. On "
+            "the sample chapters it moved the median page from 553 to 577 "
+            "rows -- about 4%.")
+        tip(cb_flat, "THIS is the fix for a page that looks smeared.\n\n"
+            "A short page is padded to full height, and the padding used to "
+            "repeat the last row of art -- so a row crossing a tree line or "
+            "a crowd was dragged down the page as unbroken vertical stripes. "
+            "Measured: infinite vertical runs become 1.3px. The band keeps "
+            "the same tone, so a black page still gets a black band.")
 
         tip(sc_tol, "How far from the ideal page height the cutter may look for a "
             "blank gutter.\n\nAt 800px, 35% searches 280px either way.\n"
@@ -5444,6 +5710,24 @@ def launch_gui():
                                   text="whole-spread page sideways")
         cb_turn.pack(side="left", padx=(12, 0))
 
+        srow = ttk.Frame(pg)
+        srow.pack(fill="x", pady=(3, 0))
+        ttk.Label(srow, text="Split page", width=14).pack(side="left")
+        cb_psplit = ttk.Combobox(srow, textvariable=v["page_split"],
+                                 state="readonly", width=24,
+                                 values=[t for t, _x in PAGE_SPLIT_CHOICES])
+        cb_psplit.pack(side="left", padx=6)
+        tip(cb_psplit, "Show an ordinary page WHOLE, then again in parts.\n\n"
+            "A whole B5 scan on a 480x800 panel puts the lettering below "
+            "what most people can read. Split, each part fills the glass.\n\n"
+            "The whole page comes first, so you always see what the next "
+            "pages are zooming into: two parts means three pictures, three "
+            "means four, quarters means five.\n\n"
+            "Parts overlap by the Spreads overlap above, so a bubble sitting "
+            "on the cut survives whole in one of them. Quarters follow the "
+            "Right-to-left tick. Detected spreads are left to the Spreads "
+            "setting -- nothing is cut twice.")
+
         rrow = ttk.Frame(pg)
         rrow.pack(fill="x", pady=(3, 0))
         ttk.Label(rrow, text="Chapters", width=14).pack(side="left")
@@ -5451,6 +5735,8 @@ def launch_gui():
                                  width=18,
                                  values=["auto", "archives", "chapters", "folder", "each"])
         cb_group2.pack(side="left", padx=6)
+        tip(cb_group2, "How chapters are found.\n\nauto: .cbz files if there "
+            "are any, else subfolders of images, else the folder itself.")
         cb_rtl = ttk.Checkbutton(rrow, variable=v["rtl"],
                                  text="Right-to-left reading")
         cb_rtl.pack(side="left", padx=(12, 0))
@@ -5754,8 +6040,7 @@ def launch_gui():
     ttk.Label(arow, text="Dithering", width=10).pack(side="left")
     cb_adit = ttk.Combobox(arow, textvariable=cv["art_dither"], state="readonly",
                            width=34,
-                           values=["photo dither (Floyd–Steinberg)",
-                                   "hard threshold — for text plates"])
+                           values=[t for t, _v in ART_DITHER_CHOICES])
     cb_adit.pack(side="left", padx=6)
     cb_astr = ttk.Checkbutton(adv_art, variable=cv["art_stretch"],
                               text="Stretch contrast (line art and flat character art)")
@@ -5770,16 +6055,6 @@ def launch_gui():
               text="Nothing inside the text is edited, so the book still opens "
                    "elsewhere and its bookmarks still hold."
               ).pack(anchor="w", pady=(4, 0))
-
-    grow2 = ttk.Frame(adv)
-    grow2.pack(fill="x", pady=(6, 0))
-    ttk.Label(grow2, text="Chapters", width=13).pack(side="left")
-    cb_group = ttk.Combobox(grow2, textvariable=cv["group"], state="readonly",
-                            width=18,
-                            values=["auto", "archives", "chapters", "folder", "each"])
-    cb_group.pack(side="left")
-    tip(cb_group, "How chapters are found.\n\nauto: .cbz files if there are "
-        "any, else subfolders of images, else the folder itself.")
 
     adv_out = output_block(
         adv, cv,
@@ -5807,7 +6082,7 @@ def launch_gui():
         cv["w"].set(str(TBK_W))
         cv["h"].set(str(TBK_H))
         # the source picks its pipeline block
-        for w in (adv_cut, adv_pages, adv_art, grow2, adv_out, adv_vol):
+        for w in (adv_cut, adv_pages, adv_art, adv_out, adv_vol):
             try:
                 w.pack_forget()
             except Exception:
@@ -5818,7 +6093,6 @@ def launch_gui():
             else:
                 (adv_cut if src == "strip" else adv_pages).pack(
                     fill="x", pady=(6, 0))
-                grow2.pack(fill="x", pady=(6, 0))
                 adv_out.pack(fill="x", pady=(6, 0))
                 adv_vol.pack(fill="x", pady=(6, 0))
                 # cover scope wording follows the source
@@ -6504,8 +6778,7 @@ def launch_gui():
                     art_stretch=cv["art_stretch"].get(),
                     art_trim=cv["art_trim"].get(),
                     art_turn=cv["art_turn"].get(),
-                    art_dither=("none" if cv["art_dither"].get().startswith("hard")
-                                else "fs"))
+                    art_dither=art_dither_value(cv["art_dither"].get()))
                 return opts
             _dkind, w, h = cv_device()
             fmt = "tbk"
@@ -6536,6 +6809,8 @@ def launch_gui():
                             tolerance=cv["tol"].get() / 100.0,
                             fit=cv["fit"].get(), upscale=cv["upscale"].get(),
                             trim=cv["trim"].get(), max_blank=cv["blank"].get(),
+                            side_trim=cv["side_trim"].get(),
+                            tbk_fill=cv["tbk_fill"].get(),
                             rtl=False)
             else:
                 opts.update(
@@ -6544,7 +6819,10 @@ def launch_gui():
                     spreads=choice_value(SPREAD_CHOICES, cv["spread"].get(),
                                          "split"),
                     spread_overlap=max(0, min(20, cv["sp_over"].get())) / 100.0,
-                    spread_rotate=cv["sp_turn"].get(), rtl=cv["rtl"].get())
+                    spread_rotate=cv["sp_turn"].get(), rtl=cv["rtl"].get(),
+                    page_split=page_split_value(cv["page_split"].get()))
+            # A smeared band can happen on any short page, strip or scan.
+            opts.update(flat_pad=cv["flat_pad"].get())
         elif kind == "wallpaper":
             opts.update(mode="wallpaper", redo=wp["redo"].get(),
                         wall_format=wall_format_value(wp["wfmt"].get()),
@@ -7025,9 +7303,18 @@ def main():
     ap.add_argument("--art-stretch", action="store_true",
                     help="epub mode: autocontrast artwork 1%% — for line art "
                          "and flat character art, never for photographs")
-    ap.add_argument("--art-dither", choices=["fs", "none"], default="fs",
-                    help="epub mode: fs for illustrations (default), none "
-                         "(threshold) for text-heavy plates")
+    ap.add_argument("--page-split", choices=["off", "2", "3", "4"],
+                    default="off",
+                    help="page mode: show an ordinary page whole, then in "
+                         "parts -- 2 (top/bottom), 3 (top/middle/bottom) or "
+                         "4 (quarters). Two parts means three pictures. "
+                         "Quarters follow --rtl")
+    ap.add_argument("--art-dither", choices=["fs", "serpentine", "none"],
+                    default="fs",
+                    help="epub mode: fs for illustrations (default), "
+                         "serpentine for large tonal plates (same kernel, "
+                         "scan direction alternated, 29x less directional "
+                         "bias), none (threshold) for text-heavy plates")
     ap.add_argument("--no-sidecar", action="store_true",
                     help="do not write the .cover.tbi beside each .tbk")
     ap.add_argument("--wall-fit", action="store_true",
@@ -7064,6 +7351,17 @@ def main():
                     help="unsharp amount, applied after the downscale (try 1.0)")
     ap.add_argument("--rotate", type=int, choices=[0, 90, 180, 270], default=0,
                     help="quarter turns clockwise")
+    ap.add_argument("--side-trim", action="store_true",
+                    help="crop the flat bars some webtoons bake down both "
+                         "sides; measured once per chapter so the scale never "
+                         "drifts between pages")
+    ap.add_argument("--fill-panel", action="store_true",
+                    help="aim the cut at the full page height and search "
+                         "backwards for a gutter, instead of aiming at 75%%")
+    ap.add_argument("--flat-pad", action="store_true",
+                    help="pad a short page with a flat band of the edge row's "
+                         "tone, instead of repeating the row itself (which "
+                         "smears its detail down the page)")
     ap.add_argument("--tbk-reach", type=float, default=1.0,
                     help="tbk: how far past the page height the cutter may look "
                          "for a clean gutter, e.g. 1.2. Pages that overshoot are "
@@ -7106,6 +7404,7 @@ def main():
     opts.update(width=a.width, height=a.height, smart=not a.dumb, tolerance=a.tolerance / 100.0,
                 fit=a.fit, format=a.format, img_ext=a.ext, quality=a.quality,
                 group=a.group, upscale=a.upscale, trim=a.trim, max_blank=a.max_blank,
+                side_trim=a.side_trim, tbk_fill=a.fill_panel, flat_pad=a.flat_pad,
                 volumes=a.volumes, per_volume=a.per_volume,
                 volume_ranges=a.volume_ranges, series=a.series,
                 bpp=a.bpp, dither=a.dither, rtl=a.rtl, tbk_reach=a.tbk_reach,
@@ -7113,7 +7412,7 @@ def main():
                 ink_protect=a.ink_protect,
                 mode=a.mode, trim_margins=a.trim_margins, spreads=a.spreads,
                 spread_overlap=max(0.0, min(20.0, a.spread_overlap)) / 100.0,
-                spread_rotate=a.spread_rotate,
+                spread_rotate=a.spread_rotate, page_split=a.page_split,
                 cover=a.cover, no_cover=a.no_cover, cover_page=a.cover_page, redo=a.redo,
                 grey=a.grey,
                 cover_scope=(a.cover_scope

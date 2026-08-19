@@ -219,6 +219,89 @@ other outright, so a file at the wrong size lists and then fails to open. The
 size preset defaults to **Sticky 480×800**, and both the GUI and the command
 line refuse to write a `.tbk` at anything else (the GUI offers to fix it).
 
+### Filling the panel: side bars, and the smear
+
+Three options in **Cutting**, all off by default. They exist because a real
+webtoon exposed two separate problems, and the measurements disagreed with
+what I first guessed.
+
+**Trim the bars down the sides.** Some webtoons are published with flat bars
+baked down both edges — the art sits in a middle column and the rest is
+padding inside the file. Measured on a real slice: **816 × 1359, with the art
+only from x 212 to 724** — 63% of the width, and the bars uneven, 212 px left
+against 91 px right. Scaled to the 480-wide panel that leaves the art just
+**302 px**; trimmed, it uses the full 480. That is **1.6× more detail**, and
+it stops the art sitting off-centre with a fat dark band down one side.
+
+The crop is measured **once for the whole chapter** — the median of up to 24
+sampled slices — and applied to every slice. Cropping each slice to its own
+content would make each one scale differently, and the art would visibly grow
+and shrink as you read; that is the same 17% page-to-page swing the manga
+margin trim already learned to avoid. It ignores a bar under 2%, and refuses
+outright if the "margin" would be more than 45% of the width.
+
+**Flat bands instead of a smeared edge row.** This is the fix if pages look
+*dragged*. A page shorter than the panel is padded to full height, and the
+padding used to repeat the page's last row of art — so a row crossing a tree
+line or a crowd was pulled down the page as unbroken vertical stripes.
+Measured inside the padded band: the mean vertical run goes from **unbroken —
+every column one continuous stripe — to 1.3 px**. The band takes that row's
+median *tone*, so a black page still gets a black band, which is why the
+padding copied the edge in the first place.
+
+**Fill the panel**, and an honest warning: it helps less than it sounds. It
+aims the cut at the full page height and searches backwards for a gutter,
+instead of aiming at 75% and searching both ways. Measured on the sample
+chapters, the median page went from **553 to 577 rows — about 4%**. The cut
+still has to land on a gutter, and aiming higher does not put one there. It
+costs nothing, so it ships, but the gain is small.
+
+Command line: `--side-trim`, `--flat-pad`, `--fill-panel`.
+
+### Epub artwork gets the same dithers as everything else
+
+The pictures inside an epub used to offer only Floyd–Steinberg or a
+hard threshold, and the choice was resolved by testing whether the
+label started with "hard" — then collapsed so that anything which
+was not the threshold became Floyd–Steinberg. Serpentine could not
+reach the renderer even if you asked for it.
+
+All three picture routes — book pages, wallpapers and epub artwork —
+now resolve through one table. **Serpentine is worth having here**:
+light-novel plates are large tonal illustrations, exactly where
+Floyd–Steinberg's directional bias organises into faint diagonal
+worms (measured at 29× worse than serpentine), and the 130 ms a
+picture is nothing across the ten or twenty in a book.
+
+`--art-dither fs | serpentine | none`.
+
+### Splitting a single page
+
+**Split page** in the manga settings shows an ordinary page whole,
+then again in parts. A whole B5 scan on a 480x800 panel puts the
+lettering below what most people read comfortably; split, each part
+fills the glass.
+
+| setting | pictures per page |
+| --- | --- |
+| no — one page as it comes | 1 |
+| top and bottom | **3** — whole, top, bottom |
+| top, middle, bottom | **4** |
+| four quarters | **5** |
+
+The whole page comes first on purpose, so you always see what the
+next pages are zooming into — the same shape as *whole spread, then
+each half*. Parts overlap by the Spreads overlap, so a bubble sitting
+on the cut survives whole in one of them, and quarters follow the
+**Right-to-left** tick: rows run top first, but the right-hand
+quarter of each row leads.
+
+Detected spreads are left to the Spreads setting — nothing is cut
+twice. Trimming stays with **Margins**, which is where the
+uniform-versus-per-page choice belongs.
+
+`--page-split off | 2 | 3 | 4`.
+
 ### Rendering: dithering, lines, and what was measured
 
 Three settings decide how a greyscale page becomes the one or two bits the

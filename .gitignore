@@ -32,6 +32,15 @@ out/
 out_*/
 convout*/
 
+# Sample library drawn by tests/make_fixtures.py. Generated, never committed:
+# that is the whole reason the repo carries a generator instead of pictures.
+src/
+manga_src/
+epub_src/
+arttest_src/
+edtest/
+real_in.cbz
+
 # Python
 __pycache__/
 *.py[cod]
