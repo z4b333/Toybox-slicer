@@ -1,30 +1,5 @@
 # TOYBOX Slicer
 
-## Quick start
-
-```
-py -m pip install pillow numpy
-py toybox_slicer.py
-```
-
-Double-click `toybox_slicer.py` to open the GUI, or pass arguments for
-scripted runs (`py toybox_slicer.py --help`).
-
-Requires Python 3.8+, Pillow and numpy. Tkinter ships with the standard
-Python installer on Windows and macOS; on Linux, `sudo apt install python3-tk`.
-
-## Repository layout
-
-| | |
-| --- | --- |
-| `toybox_slicer.py` | the whole app — one file, no package to install |
-| `tests/` | the standing checks. `python tests/make_fixtures.py` first: it draws its own sample manga, webtoons and epubs, so no copyrighted material is committed here |
-| `docs/` | the Toybox converter spec this is built against, plus two generated comparison PDFs |
-
-Every measured claim in this README is asserted by one of the scripts in
-`tests/`. If a number here is wrong, a test should be failing.
-
-
 Converts **`.cbz` and `.epub`** for the **Seeed reTerminal Sticky** running
 Toybox — and makes the pictures that go with them. Nothing else: 480×800,
 one bit, `.tbk`.
@@ -47,10 +22,13 @@ GUI just no longer offers a file the device would refuse.
 | | |
 | --- | --- |
 | `toybox_slicer.py` | the app — double-click it |
-| `toybox_slicer.settings.json` | everything you set, remembered — written beside the script on first run, and git-ignored |
-| `README.md` | this file |
-| `docs/` | the converter spec this is built against, plus the settings guide and the 1-bit rendering comparison |
-| `tests/` | the standing checks — run `python tests/make_fixtures.py` once, then any of them with `python tests/<name>.py`; they find the app one level up by themselves |
+| `toybox_slicer.settings.json` | everything you set, remembered. A `toybox_slicer.settings.json` from the old name is read once and adopted, so nothing was lost in the rename |
+| `README.md` / `HANDOFF.md` | this file, and the session-to-session handoff |
+| `guides/` | things to look at: the settings guide, the 1-bit rendering comparison, the true-size proofs, the test-card `.tbk`s |
+| `tests/` | the standing checks — run any of them with `python tests/<name>.py`; they find the app one level up by themselves |
+| `web/` | the same EPUB conversion as a static page, for people without Python — see [Epubs in a browser](#epubs-in-a-browser) |
+| `tools/` | `stage-site.mjs`, which lays `web/` out the way the Toybox site serves it |
+| `_old/` | superseded early scratch, safe to delete |
 
 ## Setup (once)
 
@@ -841,6 +819,54 @@ artwork were already unconditional. What changes is that you can see which
 books were being quietly ruined. The detector is checked against files whose
 nature is known — baseline and progressive at three sizes, plus a PNG, which
 must never be called progressive.
+
+## Epubs in a browser
+
+`web/` is the epub half of this app as a static page. Drop a book on it and it
+comes back with its `toybox/*.tbi` artwork, with no Python, no install and no
+upload — the file never leaves the tab. It is what the Toybox site serves at
+its **Slicer** tab; `tools/stage-site.mjs` lays it out the way that site wants
+it, and `.github/workflows/publish-slicer-page.yml` copies it there on a tag.
+
+**It produces this app's bytes, and that is tested rather than hoped for.**
+`tests/webbooktest.js` converts a book both ways and compares every entry; on
+the volume it was built against, all 109 entries of the output epub match,
+including all 28 `.tbi`. Getting there meant transcribing Pillow's arithmetic
+rather than approximating it — C's integer division truncates toward zero
+where `Math.floor` does not, Python's `round()` is round-half-to-even where
+`Math.round` is not, and Pillow thresholds at `l > 128` rather than `>= 128`.
+Each of those alone moved thousands of pixels, because a dither turns a
+one-level difference into a flipped bit.
+
+```bash
+cd web && python -m http.server 8000     # then open http://localhost:8000
+```
+
+It has to be served; module workers do not run from `file://`.
+
+**Speed, measured on one book of 28 pictures in Chromium.** The desktop app,
+on one core, takes 1.6 s. The page takes 3.0 s with one worker and 1.8 s with
+two — so per core the JavaScript is about 1.9× slower than Pillow's C, and it
+wins only by using cores Python does not. The machine that measured this had
+two; an eight-core desktop landing near half a second is a projection, not a
+measurement.
+
+**What it does not do.** CBZ manga, wallpapers and cover sidecars are desktop
+only. SVG is skipped and says so, as it is here and on the device. A PNG with
+transparency goes through a canvas that may zero the colour of fully
+transparent pixels where Pillow keeps it — it has not changed a byte on any
+book tested, but it is the one place the two could drift, and CMYK JPEGs are
+outside the byte-identity test altogether.
+
+```bash
+python tests/webref.py        # reference bytes, from your own Pillow
+node tests/webtest.js         # the primitives: resize, dither, trim, turn
+node tests/webbooktest.js     # the whole page, in headless Chromium, on a book
+```
+
+`SLICER_WEB=/path/to/modules` points either test at a copy of the JavaScript
+somewhere else — the staged site layout, or a `sticky-toybox` checkout — so
+there is one copy of the code and the test still reaches it.
 
 ## Names, and the limit that actually applies
 

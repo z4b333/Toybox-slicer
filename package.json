@@ -1,0 +1,13 @@
+{
+  "name": "toybox-slicer-web",
+  "private": true,
+  "type": "module",
+  "description": "The web half of TOYBOX Slicer. No dependencies at runtime — the page is plain ES modules. Playwright is a devDependency only because tests/webbooktest.js drives a real browser.",
+  "scripts": {
+    "test": "node tests/webtest.js && node tests/webbooktest.js",
+    "stage": "node tools/stage-site.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.48.0"
+  }
+}

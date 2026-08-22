@@ -41,6 +41,19 @@ arttest_src/
 edtest/
 real_in.cbz
 
+# Node, for the web port. Only the tests need it; the page itself has no
+# dependencies at all.
+node_modules/
+package-lock.json
+
+# Reference bytes for tests/webtest.js, written by tests/webref.py from your
+# own Pillow. Generated on purpose rather than committed: bytes checked into
+# the repo would freeze the comparison to whichever Pillow made them.
+tests/_webref/
+
+# Staged copies of the site page, if you preview one locally.
+_site/
+
 # Python
 __pycache__/
 *.py[cod]
