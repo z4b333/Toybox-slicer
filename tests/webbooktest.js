@@ -51,10 +51,14 @@ if (!books.length) {
   process.exit(2);
 }
 
-const OPTS = { trim: true, turn: true, dither: "fs" };
+// Both dithers, every book. The page defaults to serpentine and the desktop
+// app to Floyd-Steinberg, so testing one would leave the other unwatched --
+// and they are entirely separate code paths in pil.js.
+const DITHERS = ["fs", "serpentine"];
+const baseOpts = (d) => ({ trim: true, turn: true, dither: d });
 
 // --- the reference: the desktop app, on the same file ----------------------
-function pythonRef(book) {
+function pythonRef(book, OPTS) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "webref-"));
   const out = path.join(tmp, "out.epub");
   const py = `
@@ -69,7 +73,30 @@ with zipfile.ZipFile(${JSON.stringify(out)}) as z:
         if n.startswith("toybox/"):
             b = z.read(n)
             h[n] = [hashlib.sha256(b).hexdigest(), len(b)]
-print(json.dumps(h))
+
+# The cover sidecar, built the way the page builds it: the FIRST picture in
+# reading order, always Floyd-Steinberg. cover_block() takes no dither
+# argument and the cover spec names the algorithm outright, so this stays
+# Floyd-Steinberg even when the pages are dithered some other way.
+side = None
+declared = None
+with zipfile.ZipFile(${JSON.stringify(book)}) as zin:
+    order = ts.epub_image_entries(zin, log=lambda *a: None)
+    if order:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(zin.read(order[0]))); im.load()
+        b = ts.cover_sidecar(ts.cover_block(im))
+        # Page one turns a picture wider than ART_WIDE; the sidecar never
+        # does. When that fires, the two are different pictures even on
+        # Floyd-Steinberg, so the assertion below has to know.
+        wide = im.width > im.height * ts.ART_WIDE
+        side = [hashlib.sha256(b).hexdigest(), len(b), order[0], wide]
+try:
+    declared = ts.epub_declared_cover(${JSON.stringify(book)})
+except Exception:
+    declared = None
+print(json.dumps({"art": h, "sidecar": side, "declared": declared}))
 `;
   const stdout = execFileSync("python3", ["-c", py], { encoding: "utf8", maxBuffer: 1 << 28 });
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -97,9 +124,12 @@ let pass = 0, fail = 0;
 const browser = await chromium.launch(CHROME ? { executablePath: CHROME } : {});
 
 for (const book of books) {
+ for (const dither of DITHERS) {
+  const OPTS = baseOpts(dither);
   const label = path.basename(book);
-  console.log(`\n${label}`);
-  const ref = pythonRef(book);
+  console.log(`\n${label}   dither=${dither}`);
+  const refAll = pythonRef(book, OPTS);
+  const ref = refAll.art;
   const server = await serve(book);
   const port = server.address().port;
   const page = await browser.newPage();
@@ -120,7 +150,12 @@ for (const book of books) {
       const d = await crypto.subtle.digest("SHA-256", e.raw);
       hashes[e.name] = [[...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join(""), e.raw.length];
     }
-    return { hashes, prepared: r.prepared, failed: r.failed, total: r.total, problems: r.problems };
+    let coverHash = null;
+    if (r.coverTbi) {
+      const d = await crypto.subtle.digest("SHA-256", r.coverTbi);
+      coverHash = [[...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join(""), r.coverTbi.length];
+    }
+    return { hashes, coverHash, cover: r.cover, prepared: r.prepared, failed: r.failed, total: r.total, problems: r.problems };
   }, OPTS));
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
 
@@ -149,7 +184,45 @@ for (const book of books) {
   }
   if (!bad) { pass++; console.log(`  ok    every .tbi byte-identical (${refNames.length} pictures, ${secs}s in the browser)`); }
   else { fail++; console.log(`  FAIL  ${bad} of ${refNames.length} pictures differ`); }
+
+  // --- the cover sidecar -------------------------------------------------
+  // Always Floyd-Steinberg, whatever the pages were dithered with. When the
+  // pages ARE Floyd-Steinberg the sidecar is the same bytes as page one, and
+  // when they are not it must NOT be — both directions are worth asserting,
+  // because "always FS" and "same as page one" look identical on one run.
+  const rs = refAll.sidecar;
+  if (!rs) {
+    console.log(`        note: no pictures, so no sidecar expected`);
+  } else if (!got.coverHash) {
+    fail++; console.log(`  FAIL  no sidecar from the page (python built one from ${rs[2]})`);
+  } else if (rs[0] !== got.coverHash[0] || rs[1] !== got.coverHash[1]) {
+    fail++;
+    console.log(`  FAIL  sidecar differs: python ${rs[1]}B ${rs[0].slice(0, 12)}  web ${got.coverHash[1]}B ${got.coverHash[0].slice(0, 12)}`);
+  } else {
+    pass++;
+    console.log(`  ok    .cover.tbi byte-identical (${rs[1]} bytes, from ${rs[2]})`);
+    const pageOne = got.hashes["toybox/" + rs[2].replace(/\.[^./]+$/, "") + ".tbi"];
+    if (pageOne) {
+      const equal = pageOne[0] === got.coverHash[0];
+      // The sidecar is page one's bytes exactly when page one used the
+      // sidecar's own recipe: Floyd-Steinberg, and not turned sideways.
+      const shouldMatch = dither === "fs" && !rs[3];
+      if (shouldMatch !== equal) {
+        fail++;
+        console.log(`  FAIL  sidecar ${equal ? "matches" : "does not match"} page one, but with `
+          + `dither=${dither} and turned=${rs[3]} it should ${shouldMatch ? "" : "not "}match`);
+      } else {
+        pass++;
+        console.log(`  ok    sidecar ${equal ? "is" : "is not"} page one's bytes `
+          + `(dither=${dither}, page one turned=${rs[3]})`);
+      }
+    }
+  }
+  if (refAll.declared && refAll.declared !== got.cover) {
+    console.log(`        note: the OPF calls ${refAll.declared} the cover, the book opens on ${got.cover}`);
+  }
   for (const p of got.problems) console.log(`        note: ${p}`);
+ }
 }
 
 await browser.close();

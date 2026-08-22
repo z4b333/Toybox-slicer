@@ -36,6 +36,21 @@ For every `<img>` the reader will put on a page, in spine order:
    27% of the glass upright and 75% turned.
 3. **Fit** it whole on a white 480×800 canvas, Lanczos.
 4. **Dither** to one bit and pack it as `toybox/<entry>.tbi`, 48,008 bytes.
+   Serpentine by default here; the desktop app defaults to Floyd–Steinberg.
+
+You also get **`<book>.cover.tbi`** as a second download — the shelf cover,
+saved beside the book on the card. Without it the device decodes a cover
+itself, which is slower to open and worse to look at; the firmware's own
+comment is blunt about why (*"Floyd-Steinberg is a photographic algorithm and
+it turns a flat grey background into a field of worms"*).
+
+The sidecar is **not page one again**. It follows `cover_block()`: fitted, no
+trim, **no turn**, always Floyd–Steinberg whatever the dropdown says — the
+cover spec names that algorithm, and a shelf cover must not lie on its side.
+When page one happens to use those settings the two are the same bytes, and
+the second render is skipped. It picks the first picture in reading order,
+where the desktop app uses a fuller rule (OPF-declared, then a filename saying
+cover, then the largest image); on a normal book they agree.
 
 The book's own entries are copied through **without recompressing** — the
 original deflate streams are moved across byte for byte — so the output opens
@@ -88,8 +103,12 @@ which is why `webbooktest.js` exists and runs against a real book.
 
 - **SVG is skipped**, and says so. The desktop app skips it too, and the
   device cannot read one either.
-- **CBZ, wallpaper and the cover sidecar are desktop-only.** This page does
-  EPUB artwork and nothing else.
+- **CBZ manga and wallpapers are desktop-only.** This page does EPUB artwork
+  and the cover sidecar, and nothing else.
+- **The sidecar's picture is chosen by a simpler rule** than the desktop app's
+  (first in reading order, rather than OPF-declared → a filename saying cover
+  → the largest image). They agree on a normal book; `webbooktest.js` prints a
+  note when they do not.
 - **PNGs with transparency** go through a canvas, which may zero the colour of
   fully transparent pixels where Pillow keeps it. It has not changed a byte on
   any book tested so far, but it is the one place the two could drift.

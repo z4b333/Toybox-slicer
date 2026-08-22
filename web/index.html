@@ -62,8 +62,8 @@
     <label><input type="checkbox" id="turn" checked> Turn wide plates</label>
     <label>Dither
       <select id="dither">
-        <option value="fs" selected>Floyd–Steinberg</option>
-        <option value="serpentine">Serpentine</option>
+        <option value="serpentine" selected>Serpentine</option>
+        <option value="fs">Floyd–Steinberg</option>
         <option value="none">Threshold</option>
       </select>
     </label>
@@ -133,7 +133,10 @@ async function go(f) {
     });
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     for (const p of r.problems) say("  " + p, "bad");
-    if (r.cover) say(`  cover (first page, kept whole and untrimmed) — ${r.cover}`);
+    if (r.cover) {
+      say(`  cover (first page, kept whole and untrimmed) — ${r.cover}`);
+      if (r.coverTbi) say(`  cover sidecar prepared, Floyd–Steinberg as the spec asks`);
+    }
     if (r.trimmed || r.turned) {
       const bits = [];
       if (r.trimmed) bits.push(`trimmed a border off ${r.trimmed}`);
@@ -144,13 +147,25 @@ async function go(f) {
     say(`prepared ${r.prepared} of ${r.total} picture(s) in ${secs}s${tail}`,
         r.failed ? "bad" : "ok");
 
-    const name = f.name.replace(/\.epub$/i, "") + ".epub";
+    const stem = f.name.replace(/\.epub$/i, "");
     const a = document.createElement("a");
     a.className = "dl";
     a.href = URL.createObjectURL(r.blob);
-    a.download = name;
-    a.textContent = `Save ${name}`;
+    a.download = stem + ".epub";
+    a.textContent = `Save ${stem}.epub`;
     out.appendChild(a);
+    if (r.coverTbi) {
+      // The sidecar goes beside the book, named after it — the device finds a
+      // cover by the book's stem, so the name is not ours to shorten.
+      const c = document.createElement("a");
+      c.className = "dl";
+      c.style.marginLeft = "10px";
+      c.href = URL.createObjectURL(new Blob([r.coverTbi],
+                                            { type: "application/octet-stream" }));
+      c.download = stem + ".cover.tbi";
+      c.textContent = `Save ${stem}.cover.tbi`;
+      out.appendChild(c);
+    }
   } catch (e) {
     say("failed: " + (e && e.message || e), "bad");
   } finally {

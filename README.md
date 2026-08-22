@@ -862,7 +862,16 @@ sidecar for the same reason. `tests/covertrimtest.py` builds a book whose
 cover and second plate carry the identical border and checks that only the
 second one is trimmed.
 
-**What it does not do.** CBZ manga, wallpapers and cover sidecars are desktop
+**The cover sidecar comes out too**, as a second download named
+`<book>.cover.tbi`, to be saved beside the book on the card. It is not page
+one again: it follows `cover_block()` — fitted, no trim, **no turn**, always
+Floyd–Steinberg whatever the page's dither is set to, because the cover spec
+names that algorithm and a shelf cover must not lie on its side. It picks the
+first picture in reading order rather than `epub_cover_image()`'s fuller rule;
+on a normal book the two agree, and `webbooktest.js` prints a note when they
+do not.
+
+**What it does not do.** CBZ manga and wallpapers are desktop
 only. SVG is skipped and says so, as it is here and on the device. A PNG with
 transparency goes through a canvas that may zero the colour of fully
 transparent pixels where Pillow keeps it — it has not changed a byte on any
