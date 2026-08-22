@@ -2992,6 +2992,55 @@ def epub_cover_image(path, log=print):
         return opened(biggest)
 
 
+def epub_declared_cover(path):
+    """
+    The entry the OPF *calls* the cover, or None. Names only.
+
+    `epub_cover_image` above answers a bigger question and decodes the picture
+    to do it, which is far too much work for a log line. This reads the two
+    places a publisher marks a cover and stops: EPUB 3's
+    properties="cover-image" and EPUB 2's <meta name="cover">. No filename
+    guessing and no largest-image fallback — a guess is not a declaration, and
+    the caller only wants to know when the book has said something.
+    """
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        opf = None
+        try:
+            root = ElementTree.fromstring(z.read("META-INF/container.xml"))
+            for rf in root.iter():
+                if rf.tag.endswith("rootfile") and rf.get("full-path"):
+                    opf = rf.get("full-path")
+                    break
+        except Exception:
+            opf = None
+        if not opf or opf not in names:
+            opf = next((n for n in names if n.lower().endswith(".opf")), None)
+        if not opf:
+            return None
+        base = os.path.dirname(opf)
+        tree = ElementTree.fromstring(z.read(opf))
+        items, meta_id = {}, None
+        for el in tree.iter():
+            tag = el.tag.rsplit("}", 1)[-1]
+            if tag == "item" and el.get("id"):
+                items[el.get("id")] = (el.get("href") or "",
+                                       el.get("properties") or "")
+            elif tag == "meta" and (el.get("name") or "").lower() == "cover":
+                meta_id = el.get("content")
+        order = [i for i, (_h, pr) in items.items() if "cover-image" in pr]
+        if meta_id and meta_id in items:
+            order.append(meta_id)
+        for key in order:
+            href = items[key][0]
+            if not href:
+                continue
+            cand = os.path.normpath(os.path.join(base, href)).replace("\\", "/")
+            if cand in names and cand.lower().endswith(IMAGE_EXTS):
+                return cand
+        return None
+
+
 def book_cover_source(path, log=print):
     """A picture to make a cover from, for a book that already exists."""
     low = path.lower()
@@ -3586,6 +3635,24 @@ def add_epub_art(src, dest, opts, log=print, should_stop=lambda: False,
     gained = []
     with zipfile.ZipFile(src) as zin:
         wanted = epub_image_entries(zin, log=log)
+        # THE FIRST PICTURE IN READING ORDER IS THE COVER, AND A COVER IS NOT
+        # TRIMMED. Everywhere else a flat border is dead space; on a cover it
+        # is the design -- the band the title sits in, the frame the artist
+        # drew. Trimming it crops into the art and rescales the whole thing,
+        # so a book stops looking like its own cover.
+        #
+        # Positional rather than read off the OPF on purpose: this is about
+        # the page the reader draws FIRST, and a book that opens on a title
+        # plate or a publisher's mark wants the same treatment. The OPF's
+        # declared cover is only used to say so in the log when the two
+        # disagree, so a surprise is visible rather than silent.
+        #
+        # It is still FITTED, not cropped to fill. Filling the panel from a
+        # 2:3 cover cuts 5% off each side, which was enough to take the end
+        # off the title and the whole illustrator credit on the book this was
+        # measured against. cover_block() refuses to crop the shelf sidecar
+        # for the same reason.
+        cover_entry = wanted[0] if wanted else None
         art = {}
         for i, entry in enumerate(wanted, 1):
             if should_stop():
@@ -3595,7 +3662,7 @@ def add_epub_art(src, dest, opts, log=print, should_stop=lambda: False,
                 with Image.open(io.BytesIO(zin.read(entry))) as im:
                     im.load()
                     pic = im
-                    if want_trim:
+                    if want_trim and entry != cover_entry:
                         # The border is dead space once the picture is on the
                         # panel: take it before fitting, not after, so the
                         # scale is computed from the art rather than the frame.
@@ -3653,6 +3720,22 @@ def add_epub_art(src, dest, opts, log=print, should_stop=lambda: False,
                 # straight to them instead of inflating 48 KB to find them.
                 zout.writestr(name, art[name], zipfile.ZIP_STORED)
     _commit(tmp, dest)
+    if cover_entry:
+        log("      cover (first page, kept whole and untrimmed)  <- %s"
+            % cover_entry)
+        if want_trim:
+            # Only worth saying when the book's own idea of its cover is not
+            # the page it opens on: it means the shelf sidecar and page one
+            # are different pictures, which is a thing about the book rather
+            # than a fault here, but it is confusing to meet by surprise.
+            try:
+                declared = epub_declared_cover(src)
+            except Exception:
+                declared = None
+            if declared and declared != cover_entry:
+                log("      note: the OPF calls %s the cover, but the book "
+                    "opens on %s — the shelf uses the first, the first page "
+                    "is the second" % (declared, cover_entry))
     if trimmed or turned:
         what = []
         if trimmed:

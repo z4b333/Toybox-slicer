@@ -30,6 +30,8 @@ For every `<img>` the reader will put on a page, in spine order:
 
 1. **Trim** the flat border, whatever colour it is (a plate bled to black has
    one too). Taken before fitting, so the scale is computed from the art.
+   **The cover is the exception** — the first picture in reading order is left
+   whole, because there the flat band is the design rather than dead space.
 2. **Turn** a plate wider than 1.15:1 anticlockwise — a 2.2:1 picture covers
    27% of the glass upright and 75% turned.
 3. **Fit** it whole on a white 480×800 canvas, Lanczos.

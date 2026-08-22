@@ -89,6 +89,18 @@ export async function convertEpub(bytes, opts = {}, onProgress = () => {}) {
   // app hits the same wall from the other side, its decoder refusing the file.
   // Separating the two keeps a book that converted perfectly from reporting
   // in red.
+  // The first picture in reading order is the cover, and a cover is not
+  // trimmed: everywhere else a flat border is dead space, but on a cover it
+  // is the design — the band the title sits in, the frame the artist drew.
+  //
+  // Taken BEFORE the SVG split, deliberately. add_epub_art() in
+  // toybox_slicer.py has no SVG list — it tries every entry and lets the
+  // decoder refuse — so its first entry includes one. Skipping SVGs here
+  // first would make the two disagree about which picture is the cover on
+  // exactly one kind of book, and the byte-identity test only fails on that
+  // book if someone thinks to build it. Same list, same index, no surprise.
+  const coverEntry = wanted.length ? wanted[0] : null;
+
   const svg = wanted.filter((n) => /\.svgz?$/i.test(n));
   wanted = wanted.filter((n) => !/\.svgz?$/i.test(n));
 
@@ -103,8 +115,9 @@ export async function convertEpub(bytes, opts = {}, onProgress = () => {}) {
     await Promise.all(wanted.map(async (entry) => {
       const raw = await readEntry(byName.get(entry));
       const copy = new Uint8Array(raw);      // detachable: the pool transfers it
+      const entryOpts = entry === coverEntry ? { ...opts, trim: false } : opts;
       const res = await pool.run(
-        { id: entry, bytes: copy, type: mimeFor(entry), opts },
+        { id: entry, bytes: copy, type: mimeFor(entry), opts: entryOpts },
         [copy.buffer]
       );
       done++;
@@ -151,7 +164,7 @@ export async function convertEpub(bytes, opts = {}, onProgress = () => {}) {
 
   return {
     blob: writeZip(records),
-    prepared: art.size, failed, skipped: svg.length,
+    prepared: art.size, failed, skipped: svg.length, cover: coverEntry,
     total: wanted.length, trimmed, turned, problems,
   };
 }

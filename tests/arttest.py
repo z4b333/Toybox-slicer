@@ -54,6 +54,15 @@ PLATES = {
     "square_clean.png": drawing(1000, 1000, border=0),
 }
 
+# The book opens on a cover, because real ones do — and the first picture in
+# reading order is never trimmed, so a fixture without one would put
+# tall_bordered.png in that position and quietly measure the exception
+# instead of the rule. Same border as tall_bordered.png on purpose: the only
+# difference between the two is where they sit in the book, which is what
+# makes the cover assertions below mean anything.
+COVER = "cover.png"
+COVER_IM = drawing(900, 1400, border=140)
+
 
 def make_epub(path):
     with zipfile.ZipFile(path, "w") as z:
@@ -65,7 +74,7 @@ def make_epub(path):
                    'media-type="application/oebps-package+xml"/></rootfiles>'
                    '</container>')
         items, refs = [], []
-        for i, name in enumerate(PLATES, 1):
+        for i, name in enumerate([COVER] + list(PLATES), 1):
             items.append('<item id="i%d" href="Images/%s" media-type="image/png"/>'
                          % (i, name))
         items.append('<item id="c1" href="ch1.xhtml" '
@@ -79,11 +88,11 @@ def make_epub(path):
                    '</metadata><manifest>%s</manifest><spine>%s</spine></package>'
                    % ("".join(items), "".join(refs)))
         body = "".join('<p>text</p><img src="Images/%s" alt="%s"/>' % (n, n)
-                       for n in PLATES)
+                       for n in [COVER] + list(PLATES))
         z.writestr("OEBPS/ch1.xhtml",
                    '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
                    '<head><title>Plates</title></head><body>%s</body></html>' % body)
-        for name, im in PLATES.items():
+        for name, im in [(COVER, COVER_IM)] + list(PLATES.items()):
             buf = io.BytesIO()
             im.save(buf, "PNG")
             z.writestr("OEBPS/Images/%s" % name, buf.getvalue())
@@ -157,6 +166,16 @@ for name in PLATES:
 a, b = used(art_of(plain, "tall_bordered.png")), used(art_of(trimmed, "tall_bordered.png"))
 print("white-bordered plate covers %+.0f%% more panel" % (100 * (b / a - 1)))
 assert b > a * 1.10
+
+# 1b. THE COVER IS THE EXCEPTION. Same border as tall_bordered.png, same
+# book, one position earlier — and it comes out whole, because on a cover the
+# flat band is the design rather than dead space.
+assert np.array_equal(art_of(trimmed, COVER), art_of(plain, COVER)), \
+    "the cover was trimmed"
+assert not np.array_equal(art_of(trimmed, COVER),
+                          art_of(trimmed, "tall_bordered.png")), \
+    "cover and plate came out identical, so this proves nothing about the rule"
+print("cover left whole while the same plate later in the book is trimmed: yes")
 
 # 2. a clean picture is left exactly as it was — no silent re-crop
 for name in ("square_clean.png", "wide.png"):

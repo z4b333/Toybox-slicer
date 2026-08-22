@@ -851,6 +851,17 @@ wins only by using cores Python does not. The machine that measured this had
 two; an eight-core desktop landing near half a second is a projection, not a
 measurement.
 
+**The cover is not trimmed.** The first picture in reading order is left
+whole. Everywhere else a flat border is dead space on a 480×800 panel; on a
+cover it is the design — the band the title sits in — and trimming it crops
+into the art and rescales the whole thing. It is still *fitted*, not cropped
+to fill: filling the panel from a 2:3 cover cuts 5% off each side, which was
+enough to take the end off the title and the whole illustrator credit on the
+book it was measured against. `cover_block()` refuses to crop the shelf
+sidecar for the same reason. `tests/covertrimtest.py` builds a book whose
+cover and second plate carry the identical border and checks that only the
+second one is trimmed.
+
 **What it does not do.** CBZ manga, wallpapers and cover sidecars are desktop
 only. SVG is skipped and says so, as it is here and on the device. A PNG with
 transparency goes through a canvas that may zero the colour of fully

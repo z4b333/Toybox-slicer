@@ -39,6 +39,11 @@ if (!books.length) {
   books = [
     path.join(ROOT, "epub_src", "An Illustrated Book.epub"),
     path.join(ROOT, "arttest_src", "Plates.epub"),
+    // Written by tests/covertrimtest.py. Worth converting here because it is
+    // the only book where the cover rule fires: its cover has a flat border
+    // that trim_border would take, so if the two sides ever disagree about
+    // which picture is the cover, this is the book that says so.
+    path.join(ROOT, "covertrim_src", "Bordered Cover.epub"),
   ].filter((p) => fs.existsSync(p));
 }
 if (!books.length) {

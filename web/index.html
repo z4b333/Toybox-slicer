@@ -133,6 +133,7 @@ async function go(f) {
     });
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     for (const p of r.problems) say("  " + p, "bad");
+    if (r.cover) say(`  cover (first page, kept whole and untrimmed) — ${r.cover}`);
     if (r.trimmed || r.turned) {
       const bits = [];
       if (r.trimmed) bits.push(`trimmed a border off ${r.trimmed}`);

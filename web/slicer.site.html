@@ -121,6 +121,12 @@
         rather than assumed to be white, so a plate bled to black is trimmed
         too. It happens <em>before</em> fitting, so the scale is computed from
         the art instead of the frame.</p>
+        <p><b>Except the cover.</b> The first picture in reading order is left
+        whole, because there the flat band is not dead space — it is the design
+        the title sits in. It is fitted, not cropped to fill: filling the panel
+        from a 2:3 cover cuts 5% off each side, which was enough to take the
+        end off the title and the whole illustrator credit on the book this was
+        measured against.</p>
       </details>
 
       <details>
@@ -249,6 +255,7 @@ async function go(f) {
     });
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     for (const p of r.problems) say("  " + p, "bad");
+    if (r.cover) say(`  cover (first page, kept whole and untrimmed) — ${r.cover}`);
     if (r.trimmed || r.turned) {
       const bits = [];
       if (r.trimmed) bits.push(`trimmed a border off ${r.trimmed}`);

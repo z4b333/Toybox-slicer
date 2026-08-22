@@ -39,6 +39,8 @@ manga_src/
 epub_src/
 arttest_src/
 edtest/
+covertrim_src/
+arttest_out/
 real_in.cbz
 
 # Node, for the web port. Only the tests need it; the page itself has no
